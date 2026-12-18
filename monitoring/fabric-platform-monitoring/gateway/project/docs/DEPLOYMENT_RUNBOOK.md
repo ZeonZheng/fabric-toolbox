@@ -1,354 +1,286 @@
-# Gateway Monitoring｜部署与续建 Runbook
+# Gateway Monitoring 部署指南
 
-> **新集群请从[小型集群试点指南](SMALL_CLUSTER_PILOT.md)开始。** 下文是单节点历史步骤。Phase 6 的示例取最新文件，仅供回看当时操作。试点须核实文件稳定性、范围和目标，Phase 6B 的活动文件 Move 不可直接照搬。Phase 8 的配置文件名只适用原 POC。Jumpstart 安装后务必比对[目标 Parser](PILOT_CHECKS.md#check-a)。
->
-> **适用范围：** Windows On-premises Data Gateway（单 Node POC）。本指南将**操作、预期结果、常见错误**放在同一阶段。  
-> **已验证：** Metadata / Heartbeat / 历史日志副本 / Report；2026-11-13 真实 POC 日志首次 Move → Eventstream → History，Gateway 重新创建文件继续写入。  
-> **当时记录：** `Gateway-UploadLogs` 已切换 `Config.live-poc.json` 并 Running；多日连续性、失败恢复和 PROD 安全性未完成验收。
+**目标**：在 Power BI 看到一台 Gateway 的节点信息、心跳、性能计数器和查询记录。第 1–7 步用日志副本验证，完成后即可看报表。第 8–9 步用于持续采集。
 
-[返回导航](../README.md) · [故障速查](TROUBLESHOOTING.md) · [POC 验证数据](POC_STATUS.md)
+| 当前情况 | 从哪里开始 |
+| --- | --- |
+| 首次搭建 Fabric 监控环境 | [第 1 步](#step1) |
+| 已有监控环境，接入另一个 Cluster 或 Node | 确认目标允许接收这批数据，从[第 2 步](#step2)开始 |
+| 已在这台机器上用副本看到了报表 | [第 8 步](#step8) |
 
-## 快速施工进度
+准备好目标 Fabric Workspace、监控用的 Entra App（SPN）、Gateway VM 和 PowerShell 7。确认上传范围与访问权限，日志可能含 QueryText、DataSource 和错误信息。操作时不要把配置、密钥或日志粘贴到 GitHub。
 
-| 阶段 | 操作 | 本次 POC |
-| --- | --- | --- |
-| 1 | Fabric Jumpstart 部署 Gateway 模块 | ✅ |
-| 2 | Setup Notebook 生成配置 | ✅；提交版 Notebook 的新增兼容修改待重测 |
-| 3 | Gateway VM 准备 PowerShell / 日志路径 | ✅ |
-| 4 | 初始化、加密并验证 SPN Secret | ✅ |
-| 5 | NodeInfo + Heartbeat 上传、KQL 验证 | ✅ |
-| 6 | 静态副本上传 + 8 类真实 POC 日志首次 Move | ✅ 首轮通过 |
-| 7 | Semantic Model + Credentials + Report | ✅ |
-| 8 | Task Scheduler 后台运行 | ✅ Heartbeat Running / NodeInfo Ready；🟡 UploadLogs Running（观察中） |
-| 9 | 长期连续性、失败恢复及 PROD 首次采集 | 🟡 后续验收 |
+<a id="step1"></a>
 
-## Phase 1 — Fabric 端部署
+## 第 1 步 · 在 Fabric 安装监控组件
 
-### Step 1. 在目标 Fabric Workspace 安装 Gateway 模块
+**位置：Fabric → 目标 Workspace。每个监控环境只安装一次。**
 
-可参考 [Fabric Jumpstart 官方页面](https://jumpstart.fabric.microsoft.com/catalog/fpm-gateway-monitoring/)；在该 Workspace 的 Fabric Notebook 中执行（根据租户环境安装依赖）：
+1. 确认 Workspace 有可用 Capacity，当前账号有创建相关 Fabric Item 的权限。
+2. 下载 [Jumpstart Installer Notebook](../notebooks/Jumpstart%20Installer%20-%20Gateway%20Monitoring.ipynb)，在 Workspace 中导入并打开。
+3. 按顺序运行安装单元格。下方是对应命令，已运行 Notebook 就不用再执行一遍。
 
 ```python
 %pip install -q fabric-jumpstart
-import fabric_jumpstart as jumpstart
+```
 
+```python
+import fabric_jumpstart as jumpstart
 jumpstart.install("fpm-gateway-monitoring")
 ```
 
-**检查以下 Fabric items 是否已创建：**
+**检查结果**：返回 Workspace，打开两个 Eventstream，确认数据目标如下。
 
-- `GatewayMonitoringHeartbeat` Eventstream
-- `GatewayMonitoringReports` Eventstream
-- `Fabric Platform Monitoring` Eventhouse、`Gateway Monitoring` KQL Database
-- `Gateway Monitoring` Semantic Model、Power BI Report、Setup Notebook
+| Eventstream | 目标 KQL Database 表 |
+| --- | --- |
+| GatewayMonitoringHeartbeat | GatewaysHeartbeat |
+| GatewayMonitoringReports | GatewayReports-Raw |
 
-> **注意：** 用户上传的 Installer Notebook 曾有安装冲突/失败输出。它只是一份**使用与重试记录**，不是证明每次安装都成功。不要把 `update_existing=True` 当作首次部署默认选项：它可能覆盖已经调整过的 Fabric items。
+还应看到 Fabric Platform Monitoring Eventhouse、Gateway Monitoring KQL Database、Semantic Model 和 Report。缺少组件时先查安装输出，不要直接启用 `update_existing=True`。Jumpstart 版本可能与 fork 的 Parser 不同，详细比对见[只读检查 A](../reference/VALIDATION.md#check-a)。
 
-### Step 2. 设置 SPN 权限
+<a id="step2"></a>
 
-按 [Jumpstart 权限要求](https://jumpstart.fabric.microsoft.com/catalog/fpm-gateway-monitoring/) 配置 Entra App、Fabric Tenant Settings、Workspace 权限。
+## 第 2 步 · 在 Fabric 生成 Config.json
 
-**尤其注意：将监控 SPN 加入目标 On-premises Gateway Cluster 的 Admin。** 这不是 Fabric Workspace 的 Admin/Member 所能替代的权限。本次初始缺少 Gateway Admin，导致 NodeInfo 上传成功但 Cluster/Node 字段为 `null`。
+**位置：目标 Gateway Cluster 和目标 Workspace。**
 
-## Phase 2 — 生成和检查 Config.json
+1. 在 Manage connections and gateways 中检查目标 Cluster。POC 使用具有该 Cluster Admin 权限的 SPN 读取成员信息。确认目标授权和租户设置允许该 SPN 调用 Fabric API，记录要接入的 **Member ID**。它与 Cluster ID 用途不同。
+2. 在目标 Workspace 导入仓库的 [Gateway Monitoring Setup.ipynb](../notebooks/Gateway%20Monitoring%20Setup.ipynb)。打开参数单元格，填写 `TenatId`（Notebook 中的原拼写）和 `AppId`。这里不用填 Client Secret。
+3. 依次运行所有单元格。成功后在 Notebook 资源中找到 `builtin/config.json`，下载到受控位置。若提示找不到 CustomEndpoint，检查当前 Workspace、两个 Eventstream 名称及各自的 CustomEndpoint。
+4. 检查下载的 JSON，先按下表设置。
 
-### Step 1. 运行适配后的 Setup Notebook
+| 字段 | 本次设置 |
+| --- | --- |
+| `ServicePrincipal.TenantId` / `AppId` | 本次 Tenant ID 和 App ID。保留兼容字段 `TennatId` |
+| `HeartbeatInterval` / `ReportSendInterval` | 30 / 60 秒 |
+| `EventHubs.UploadReports` | `true` |
+| `EventHubs.ConnectionStrings` | 各有一条 Heartbeat 和 Reports 连接，核对其目标 |
+| `Lakehouse.UploadReports` / `Lakehouse.UploadLogs` | 均为 `false`，本次只走 Eventstream |
+| `ReportRetention` | 本地 History 保留天数，提交版默认 10。按磁盘空间和保留要求设置 |
 
-使用 [project/notebooks/Gateway Monitoring Setup.ipynb](../notebooks/Gateway%20Monitoring%20Setup.ipynb)。
+**检查结果**：文件包含两条连接和正确的 TenantId。文件内有连接密钥，限制读取权限。仓库适配版 Notebook 仍需在本次 Workspace 实际验证。
 
-- 在参数区填入当前 **Tenant ID / App (Client) ID**，不要沿用 POC 环境值。
-- 使用 Fabric REST API 读取两个 Eventstream 的 CustomEndpoint 配置，生成 `builtin/config.json`。
-- 提交版额外加了 `ServicePrincipal.TenantId`，同时保留原始拼写 `TennatId`；参考参数为 **Heartbeat = 30 秒、Report Send = 60 秒**。
-- **本次提交后的 Notebook 尚未在 Fabric 中重新执行。** 若失败，优先查看 HTTP 状态、Eventstream Source 类型及 Workspace 上下文。
+## 第 3 步 · 在 Gateway VM 准备脚本和日志副本
 
-生成后检查结构，不要公开实际内容：
+**位置：目标 Node 的 PowerShell 7。以下命令在同一窗口依次执行。**
 
-```json
-{
-  "GatewayLogsPath": ["<GATEWAY_SERVICE_ACCOUNT_LOG_ROOT>"],
-  "HeartbeatInterval": 30,
-  "ReportSendInterval": 60,
-  "ServicePrincipal": {
-    "TenantId": "<TENANT_ID>",
-    "TennatId": "<TENANT_ID>",
-    "AppId": "<APPLICATION_ID>",
-    "SecretText": ""
-  },
-  "EventHubs": {
-    "UploadReports": true,
-    "ConnectionStrings": ["<SECRET-BEARING-CONNECTION-OBJECTS>"]
-  }
+### 3.1 放好文件
+
+将 [PowerShellScript](../../PowerShellScript/) 里的内容复制到这台机器的独立目录。下面以 `D:\GatewayMonitoring` 为例。路径不同只需先修改 `$root`，第 8 步的任务路径也要对应修改。
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$root = 'D:\GatewayMonitoring'
+Set-Location -LiteralPath $root
+$stage = Join-Path $root 'sample'
+New-Item -ItemType Directory -Path '.\configs','.\logs',$stage -Force | Out-Null
+Get-ChildItem -File *.ps1
+Get-ChildItem -File .\modules\*.psm1
+Get-Command Connect-AzAccount,Set-AzContext,Get-AzAccessToken
+```
+
+应看到 4 个 ps1 脚本，以及 `Utils.psm1`、`UploadGatewayLogs.psm1`。若找不到 Az 命令，先为实际执行账号准备 `Az.Accounts`，确认 `Get-AzAccessToken` 支持 `-AsSecureString`。把第 2 步的文件放到 `D:\GatewayMonitoring\configs\Config.json`。使用全新运行目录，不要覆盖正在运行的配置。
+
+### 3.2 找到 Gateway 真正写日志的位置
+
+```powershell
+Get-CimInstance Win32_Service -Filter "Name='PBIEgwService'" |
+    Select-Object State,StartName,PathName
+```
+
+按 PathName 找到安装目录，查看 `Microsoft.PowerBI.DataMovement.Pipeline.GatewayCore.dll.config` 的 `ReportFilePath`。其中 `%LOCALAPPDATA%` 属于 StartName 对应的服务账号。打开该账号的 Report 目录，应看到 `*Report_*.log`。不需要打开 Additional logging。
+
+### 3.3 复制一个业务时段的日志
+
+用资源管理器将同一节点、同一时段的以下文件**复制**到空的 `D:\GatewayMonitoring\sample`。只选已停止写入、允许整份上传的文件。保留原文件名。sample 必须与真实 Report 目录分开，不能是它的子目录或快捷链接。
+
+| 选哪些文件 | 用来验证 |
+| --- | --- |
+| `QueryStartReport_*.log` 和 `QueryExecutionReport_*.log` | 一次已知的 Refresh 或 DirectQuery |
+| `SystemCounterAggregationReport_*.log` | CPU、内存等计数器 |
+
+按 CSV 内的事件时间选取并记下日期，文件名里的日期可能很旧。如果没有可用的稳定文件，先准备受控快照。不要把 Uploader 指向真实目录来代替这一步。
+
+```powershell
+$batch = @(Get-ChildItem -LiteralPath $stage -Force)
+if (!$batch.Count) { throw 'sample 为空' }
+foreach ($f in $batch) {
+    if ($f.PSIsContainer -or $f.LinkType -or $f.Name -notlike '*Report_*.log' -or $f.Name -like '*_f.log') {
+        throw 'sample 中有额外文件或子目录'
+    }
+    $f.Name
+    Import-Csv -LiteralPath $f.FullName | Group-Object GatewayObjectId | Select-Object Name,Count
 }
 ```
 
-以上只是**字段示意，不是可直接保存的完整配置**。真正的 JSON 应由 Notebook 生成。Eventstream Connection Strings 含访问密钥，**不要提交到 Git**。
+**检查结果**：每份文件都有数据行，只有一个 GatewayObjectId，且均与第 2 步的 Member ID 一致。记下每类行数。出现空值或不同 ID 时先换样本。首次上传前记录文件名、大小和修改时间，之后不要往 sample 再放文件。
 
-## Phase 3 — Gateway VM 基础环境
+## 第 4 步 · 初始化本机配置
 
-### Step 1. 使用 PowerShell 7
-
-在 VM 中安装/确认 PowerShell 7（POC 于 2026-11-13 实测为 7.6.10）。准备脚本时，保持模块目录与脚本同级：
-
-```text
-D:\Ang\FabricGatewayMonitoring\
-├── configs\Config.json         # 本机私有配置
-├── modules\Utils.psm1
-├── modules\UploadGatewayLogs.psm1
-├── Setup-UpdateConfiguration.ps1
-├── Get-DataGatewayInfo.ps1
-├── Run-GatewayHeartbeat.ps1
-├── Run-UploadGatewayLogs.ps1
-├── logs\
-└── poc-input\Report\           # 测试用的日志副本目录
-```
-
-PowerShell 中检查：
+在运行目录执行：
 
 ```powershell
-$PSVersionTable.PSVersion
-Get-Module -ListAvailable -Name Az.Accounts,Az.Storage,DataGateway,MicrosoftPowerBIMgmt |
-    Select-Object Name, Version, Path
+.\Setup-UpdateConfiguration.ps1 -configFilePath .\configs\Config.json
 ```
 
-**本次 POC 已安装全部四个模块**，因此初始化脚本询问是否安装时统一选择 `N`；不要在企业 VM 上盲目重复执行 `Install-Module -Scope AllUsers`。
+按提示填写。
 
-### Step 2. 找到真正的 Gateway 日志路径
+| 提示 | 怎么填 |
+| --- | --- |
+| Install PowerShell Module | 已安装或本次无需使用的模块选 N。NodeInfo 使用 Az.Accounts |
+| Change the default Gateway Log Path | 选 Y |
+| Set a valid Gateway Log folder | 输入 **sample 的完整路径**，例如 `D:\GatewayMonitoring\sample` |
+| Gateway Id | 核对脚本从 CSV 识别的 ID 是否为本节点 Member ID |
+| Set the Service Principal Secret Text | 输入 Client Secret **Value**，不要填 Secret ID |
+
+检查配置，不打印密钥：
 
 ```powershell
-Get-CimInstance Win32_Service |
-    Where-Object Name -eq "PBIEgwService" |
-    Select-Object Name, State, StartName
+$c = Get-Content .\configs\Config.json -Raw | ConvertFrom-Json
+$member = Read-Host '输入第 2 步记录的 Member ID'
+if (!$member -or [guid]$member -eq [guid]::Empty -or [guid]$c.GatewayId -ne [guid]$member) { throw '节点不匹配' }
+if (@($c.GatewayLogsPath).Count -ne 1 -or $c.GatewayLogsPath[0] -ne $stage) { throw '输入路径必须是 sample' }
+if ($c.EventHubs.UploadReports -isnot [bool] -or !$c.EventHubs.UploadReports -or
+    $c.Lakehouse.UploadReports -isnot [bool] -or $c.Lakehouse.UploadReports -or
+    $c.Lakehouse.UploadLogs -isnot [bool] -or $c.Lakehouse.UploadLogs) { throw '核对上传开关' }
+Import-Module .\modules\Utils.psm1 -Force
+$secret = ConvertFrom-SecureWithMachineKey $c.ServicePrincipal.SecretText
+try {
+    if (!$secret -or $secret.Length -le 10) { throw '检查 Secret 是否被截断' }
+    '本机配置检查通过'
+} finally { Remove-Variable secret }
 ```
 
-POC Gateway **实际安装目录为 `D:\On-premises data gateway`**，读取其下 `Microsoft.PowerBI.DataMovement.Pipeline.GatewayCore.dll.config` 的 `ReportFilePath`。其中 `%LOCALAPPDATA%` 对应 **Gateway Service Account** 的用户目录，不一定是默认的 `C:\Windows\ServiceProfiles\PBIEgwService`。
+Secret 使用本机 DPAPI 加密。其他 Node 要各自初始化。长度检查只能发现明显截断，下一步验证真实权限。
 
-POC 中实测父目录：
+## 第 5 步 · 验证节点信息和心跳
 
-```text
-C:\Users\powrbi\AppData\Local\Microsoft\On-premises data gateway
-└── Report\
-    ├── QueryStartReport_*.log
-    ├── QueryExecutionReport_*.log
-    └── ...（共八种 Performance Report）
-```
+**PowerShell 在 VM 执行，KQL 在目标 KQL Database 的 Queryset 执行。** 两段 KQL 中的全零 GUID 都要换成本节点 Member ID。
 
-**无需开启 Additional logging** 才能得到 Performance Report。原 Setup 可使用 `Report` 的父目录；**本次 `Config.live-poc.json` 已实测直接指向 `...\Report` 也可行**。`D:\Ang\FabricGatewayMonitoring\logs` 是脚本自己的错误日志目录，不是输入源。
-
-## Phase 4 — 初始化 + Secret 验证
-
-### Step 1. 执行原始 Setup 脚本
+### 5.1 上传节点信息
 
 ```powershell
-Set-Location "D:\Ang\FabricGatewayMonitoring"
-.\Setup-UpdateConfiguration.ps1
+.\Get-DataGatewayInfo.ps1 -configFilePath .\configs\Config.json
 ```
-
-交互操作：
-
-1. 已安装的模块回答 `N`。
-2. 选择修改 Gateway Log Path，填入真实服务账号的 **Gateway 日志父目录**。
-3. 在 CSV 能读到 `GatewayObjectId` 时，脚本会自动识别 Gateway ID。
-4. `Set the Service Principal Secret Text`：输入 Entra App 的 **Client Secret Value**（非 Secret ID）。
-
-**实测踩坑：** PowerShell 7 Console 中，`Read-Host -MaskInput` 使用 `Ctrl+V` 只接收到 **1 个字符**；在 PowerShell 窗口**标题栏右键 → Edit → Paste** 才成功完整粘贴。不要为了这个问题改写整套初始化脚本。
-
-### Step 2. 只验证加密结果，不输出密钥
-
-```powershell
-Import-Module ".\modules\Utils.psm1" -Force
-$config = Get-Content ".\configs\Config.json" -Raw | ConvertFrom-Json
-$stored = ConvertFrom-SecureWithMachineKey $config.ServicePrincipal.SecretText
-
-[PSCustomObject]@{
-    Decrypted   = [bool]$stored
-    ReasonableLength = ($stored.Length -gt 10)
-    TenantIdPresent  = [bool]$config.ServicePrincipal.TenantId
-    GatewayIdPresent = [bool]$config.GatewayId
-}
-Remove-Variable stored
-```
-
-`SecretText` 是本机 DPAPI 密文，**与原始 Client Secret 不一样是正常的**。长度检查只能判断输入是否明显被截断；真正的权限/Secret 有效性仍要靠下一阶段 API 验证。
-
-如果使用旧版 Notebook 生成的 JSON，可能只有拼错的 `TennatId`。旧配置需补齐 `TenantId`（**先备份**）：
-
-```powershell
-$config = Get-Content ".\configs\Config.json" -Raw | ConvertFrom-Json
-$config.ServicePrincipal | Add-Member -NotePropertyName TenantId -NotePropertyValue $config.ServicePrincipal.TennatId -Force
-$config | ConvertTo-Json -Depth 10 | Set-Content ".\configs\Config.json" -Encoding utf8
-```
-
-## Phase 5 — 验证 Metadata / Heartbeat
-
-### Step 1. 运行 NodeInfo（一次性）
-
-```powershell
-.\Get-DataGatewayInfo.ps1
-```
-
-收到 HTTP `201 Created` 后，**还要查 KQL**；不能仅凭 HTTP 201 断定元数据完整：
 
 ```kusto
-GatewayNodeInfo
-| where isnotempty(nodeId)
-| project nodeId, clusterName, machine, version, logDate
-| order by logDate desc
+GatewayNodeInfoRaw
+| where nodeId == guid(00000000-0000-0000-0000-000000000000)
+| top 1 by logDate desc
+| project logDate, clusterName, machine, nodeId, version
 ```
 
-若 `clusterName`、`machine`、`version` 为空，优先检查 **SPN 是否为目标 Gateway Cluster Admin**。本次补齐权限后，`/v1/gateways` 的可见 Cluster 由 0 变 1，Node 匹配由 0 变 1。
+**检查结果**：本次时间、Cluster、机器和版本正确。收到 HTTP 201 但查不到本节点时，检查 Member ID 和 SPN 对目标 Cluster 的权限。
 
-### Step 2. Heartbeat（持续执行）
-
-已提交的 `Run-GatewayHeartbeat.ps1` 修复了官方版本 `$body` / `$msg` 变量不一致问题。
+### 5.2 上传心跳
 
 ```powershell
-Select-String ".\Run-GatewayHeartbeat.ps1" -Pattern "Add-MsgEventHub"
-.\Run-GatewayHeartbeat.ps1
+.\Run-GatewayHeartbeat.ps1 -configFilePath .\configs\Config.json
 ```
-
-手动测试几轮后按 `Ctrl+C` 停止。KQL：
 
 ```kusto
 GatewaysHeartbeat
-| summarize LastSeen=max(ingestion_time()),
-            EventsLast5Min=countif(ingestion_time()>ago(5m))
-    by GatewayId
-| extend AgeSeconds=datetime_diff("second", now(), LastSeen)
+| where GatewayId == guid(00000000-0000-0000-0000-000000000000)
+| top 5 by ServerTimestampUTC desc
+| project ServerTimestampUTC, Responding, ProcessName
 ```
 
-`AgeSeconds` 小于约 30–60 秒、Heartbeat 持续出现，说明链路正常。本次后台运行时曾观测到 17 秒延迟、最近 5 分钟 7 条（刚启动，并非稳态 SLA）。
+**检查结果**：隔约一分钟重查，看到新时间，核实 Responding 和 Gateway 进程。回到 PowerShell 按 Ctrl+C 停止手工心跳，再做下一步。
 
-## Phase 6 — **只在历史日志副本上**测试 Uploader
+## 第 6 步 · 上传副本并检查 Eventhouse
 
-### Step 1. 复制待测文件
-
-> **不要移动原始文件。** 选取 `QueryExecutionAggregationReport`、`SystemCounterAggregationReport` 两类，再补 `QueryStartReport` 与 `QueryExecutionReport`。
+确认第 4 步通过且配置仍指向 sample。Uploader 会把输入文件移动到 Temp，发送后合并到 History。**不要让它处理唯一一份原始日志。**
 
 ```powershell
-$root = "D:\Ang\FabricGatewayMonitoring"
-$source = "C:\Users\powrbi\AppData\Local\Microsoft\On-premises data gateway\Report"
-$target = "$root\poc-input\Report"
-New-Item -ItemType Directory -Path $target -Force | Out-Null
-
-$patterns = @(
-    "QueryExecutionAggregationReport_*.log",
-    "SystemCounterAggregationReport_*.log",
-    "QueryStartReport_*.log",
-    "QueryExecutionReport_*.log"
-)
-foreach ($pattern in $patterns) {
-    $file = Get-ChildItem $source -Filter $pattern -File |
-        Sort-Object LastWriteTime -Descending | Select-Object -First 1
-    if (-not $file) { throw "Missing report: $pattern" }
-    Copy-Item $file.FullName -Destination $target
-}
+.\Run-UploadGatewayLogs.ps1 -configFilePath .\configs\Config.json
 ```
 
-建立独立的**本机私有** `configs\Config.poc.json`：复制现有配置，仅将 `GatewayLogsPath` 指向 `D:\Ang\FabricGatewayMonitoring\poc-input`，并关闭不需要的 Lakehouse 上传。**不能提交这个文件到 Git。**
+看到上传完成、Temp 已排空并开始等待下一轮后，按 Ctrl+C。若一直报错，先查看 `logs\GatewayMonitoring.log`，不要重复拷贝同一批数据。
 
-### Step 2. 调用原始 Uploader，测试后停止
-
-```powershell
-.\Run-UploadGatewayLogs.ps1 -configFilePath ".\configs\Config.poc.json"
-```
-
-观察 `201 Created`；处理完成后可出现 `Gateway Report log count: 0` 并持续轮询，**不是失败**。按 `Ctrl+C` 退出。
-
-KQL 核对 Raw 与 Parsed：
+在 KQL Queryset 执行下面两段。替换 Member ID，按本次上传时间调整 `ago(30m)`。如果同一节点当时还有其他上传，缩小到本批的独立窗口再比较。
 
 ```kusto
 ['GatewayReports-Raw']
-| where logType in ("QueryStartReport","QueryExecutionReport",
-                    "QueryExecutionAggregationReport","SystemCounterAggregationReport")
-| summarize Messages=count(), DataRows=sum(array_length(log)) by logType
-```
-
-两张表可进一步检查：
-
-```kusto
-QueryStartReport
-| summarize Records=count(),
-            First=min(QueryExecutionStartTimeUTC),
-            Last=max(QueryExecutionStartTimeUTC)
+| where ingestion_time() > ago(30m) and logType != "GatewayNodeInfo"
+| mv-expand r=log
+| where toguid(tostring(r.GatewayObjectId)) == guid(00000000-0000-0000-0000-000000000000)
+| summarize RawRows=count() by logType
 ```
 
 ```kusto
-QueryExecutionReport
-| summarize Records=count(),
-            First=min(QueryExecutionEndTimeUTC),
-            Last=max(QueryExecutionEndTimeUTC)
+union withsource=SourceTable QueryStartReport, QueryExecutionReport, SystemCounterAggregationReport
+| where ingestion_time() > ago(30m)
+| where GatewayObjectId == guid(00000000-0000-0000-0000-000000000000)
+| summarize ParsedRows=count() by SourceTable
 ```
 
-本次四种类型的实际记录数见 [POC_STATUS.md](POC_STATUS.md)。这里证明**静态副本可以摄取并解析**，不代表连续采集对活动日志安全。
+**检查结果**：Raw 展开行数与第 3 步记录的各类 CSV 行数一致，对应 Parsed 表有新数据。QueryStart 会展开上下文，行数可能变化。若没有结果，先检查摄入时间是否可用，再看 Eventstream 目标和 Update Policy。需要逐键对账时使用[只读核验](../reference/VALIDATION.md)。
 
-## Phase 6B — 2026-11-13 真实活动日志 POC（首轮已通过）
+<a id="step7"></a>
 
-这是**单节点 POC** 实测，不允许直接复制到 PROD 作为风险验收：
+## 第 7 步 · 打开 Power BI Report
 
-1. 测试前将真实 `Report` 目录下 **8 类日志**复制至 `D:\Ang\GatewayLogs-Backup-BeforeMove`，另存 `before.csv` 记录文件状态；保留静态副本的原有 `Config.poc.json`。
-2. 基于原 POC 配置另存 **私有** `configs/Config.live-poc.json`。关键实测参数为 `GatewayLogsPath = ["C:\Users\powrbi\AppData\Local\Microsoft\On-premises data gateway\Report"]`（**直接指向 Report**），`ReportSendInterval=60`、`ReportRetention=3650`（仅 POC 暂存）、`EventHubs.UploadReports=true`，两项 Lakehouse 上传设为 false。
-3. 手动执行 `./Run-UploadGatewayLogs.ps1 -configFilePath "./configs/Config.live-poc.json"`。首轮查到 **8 个**文件，依次执行 **Move to Temp → CSV 分批上传 HTTP 201 → Merge 到 History → 删除 Temp**；日志最终在 `Report/History` 中按类型归档。手动停止持续循环以便查看文件。
-4. Gateway 此后重新创建 8 个同名原始 Performance Logs 并继续写入；旧名称里的 `20261019T110120` 不等于新文件的物理创建日期。**HTTP 201 与重新创建文件已验证，不代表真实批次在 Eventhouse 没有重复/遗漏**。
+若已有正常工作的共享报表，直接跳到本节第 4 项。以下连接设置仅供新部署使用。
 
-**归档区分：** Gateway 自身轮转配置 `ReportFileCount=10`、`ReportFileSizeInBytes=104857600`（100 MiB）；Uploader 的 `Merge-ReportFiles` 另在同一 `History` 目录下按 Report Type（文件名第一个下划线前的部分）、当天创建、`<100mb` 追加；不满足条件时在 History 根目录创建新 `*_f.log`，不是创建按天子目录。Uploader 按文件名排除 `*_f.log`，并不排除整个 History 目录。
+1. 在 KQL Database 的 Details 复制 **Query URI**，不要复制 Ingestion URI。
+2. 打开 Semantic Model → Settings → Parameters，设置 `KustoURL` 为 Query URI，`KustoDB` 为数据库名（通常为 `Gateway Monitoring`）。
+3. 在 Data source credentials → Edit credentials 或 Cloud Connection 配置有权限的组织账号。
+4. 打开 Report，在 Gateways 找到本节点。按第 3 步的**业务日期**筛选，检查 System Counters，再从 Jobs 进入 Job Details，核对一次已知的查询。
 
-## Phase 7 — 让 Power BI Report 正常读数据
+**能找到目标节点、计数器和查询，就完成了本次副本验证。只想看数据效果，到这里可以结束。** 若报表为空，先查[排障手册](TROUBLESHOOTING.md)。
 
-这是容易遗漏的一步，**仅修改 Parameters 不够，还要 Edit credentials**：
+<a id="step8"></a>
 
-1. 在 KQL Database 的 Details 中复制 **Query URI**（不是 Ingestion URI）。
-2. Semantic Model → Settings → Parameters：`KustoURL` 指向当前 Query URI；`KustoDB` 指向当前 `Gateway Monitoring` Database。
-3. Semantic Model → **Data source credentials → Edit credentials**（或 Cloud Connection）以有权限的组织身份登录。
-4. 打开 Report。先看 Gateways、System Counters，再看 Jobs、Queries。
-5. 报表顶部筛选日期要匹配**日志内部的事件日期**，不一定是上传当天。此次切到 **2026-10-19** 才看到了当日 Jobs/Queries。
+## 第 8 步 · 可选，切换到持续采集
 
-## Phase 8 — Task Scheduler 后台任务
-
-在 Task Scheduler Library 下建 `FabricGatewayMonitoring` 文件夹，使用 **Create Task**；选择经批准的执行账号与 `Run whether user is logged on or not`。
-
-**三个 Task 的 Action 共同部分：**
-
-| 字段 | 填写值 |
-| --- | --- |
-| Program/script | `"C:\Program Files\PowerShell\7\pwsh.exe"`（包含双引号） |
-| Start in | `D:\Ang\FabricGatewayMonitoring`（不带引号） |
-| Add arguments | 按下表填写，只放参数和脚本路径 |
-
-| Task | Add arguments | Trigger / 预期状态 |
-| --- | --- | --- |
-| **Gateway-Heartbeat** | `-NoLogo -NoProfile -NonInteractive -File "D:\Ang\FabricGatewayMonitoring\Run-GatewayHeartbeat.ps1"` | At startup；持续 `Running` |
-| **Gateway-NodeInfo** | `-NoLogo -NoProfile -NonInteractive -File "D:\Ang\FabricGatewayMonitoring\Get-DataGatewayInfo.ps1"` | At startup + weekly；完成后 `Ready` |
-| **Gateway-UploadLogs** | `-NoLogo -NoProfile -NonInteractive -File "D:\Ang\FabricGatewayMonitoring\Run-UploadGatewayLogs.ps1" -configFilePath ".\configs\Config.live-poc.json"` | At startup；2026-11-13 已启用 `Running`（POC 观察） |
-
-**Tasks Settings：** 禁用默认的长任务 72 小时时限；`If the task is already running` 设为 `Do not start a new instance`，并设置失败重试、打开 History。
-
-**实测踩坑：** 首次把可执行程序+参数都放进 Program/script，弹窗选择 `Yes` 后它变成 `C:\Program`，导致无法启动。应当将 `pwsh.exe` 单独放在 Program，参数放在 Add arguments；如果弹窗要求自动拆分，选择 `No` 并手动更正。
-
-检查任务：
+**先确认允许移动活动日志。** 原脚本递归处理 `*Report_*.log`，仅按文件名排除 `*_f.log`，不会按 LastRun 或事件日期限制首次上传。先清点它会处理的文件。
 
 ```powershell
-$taskPath = "\FabricGatewayMonitoring\"
-Get-ScheduledTask -TaskPath $taskPath | Select-Object TaskName, State
-Get-ScheduledTask -TaskPath $taskPath -TaskName "Gateway-Heartbeat" |
-    Get-ScheduledTaskInfo | Select-Object LastRunTime, LastTaskResult
+$live = (Resolve-Path -LiteralPath (Read-Host '输入真实 Report 绝对路径')).Path
+Get-ChildItem -File -Path "$live\*Report_*.log" -Recurse -Exclude '*_f.log' -ErrorAction Stop |
+    Select-Object DirectoryName,Name,Length,LastWriteTime
 ```
 
-2026-11-13 截图确认：`Gateway-Heartbeat` **Running**、`Gateway-NodeInfo` **Ready**（短任务正常完成）、`Gateway-UploadLogs` **Running**。`Running / 267009`（0x41301）表示任务仍在运行；**必须另外检查 KQL freshness/Raw/Parsed，而非只看 Task 状态**。
+1. 确认没有其他 Uploader 处理此目录，历史量、磁盘、业务影响和目标都允许。若有旧批次、Temp 残留、超范围数据，或第 6 步上传的副本会在同一目标重复计入，**先停在这里**。使用隔离的目标或确认输入不重叠。改用新目标时重新生成对应连接。
+2. 将原有任务 XML、配置和日志备份到扫描目录之外。保留 `Config.json` 指向 sample，另存为 `configs\Config.live.json`，只在新文件中把 `GatewayLogsPath` 设为实际 Report 目录。再次核对 Member ID、两个连接和本地保留期。
+3. 在受控时段手工运行一轮，观察首批结束后按 Ctrl+C。
 
-## Phase 9 — POC 连续观察与 PROD 首次采集计划
+```powershell
+.\Run-UploadGatewayLogs.ps1 -configFilePath .\configs\Config.live.json
+```
 
-### Scheduled Task 切换至活动日志（2026-11-13 已完成）
+**检查结果**：确认 Gateway 能重新创建并继续写日志，业务刷新成功，Temp 没有持续积压，第 6 步可见新数据。任一异常先停止采集，按下方恢复步骤处理。
 
-- 实际 TaskPath：`\FabricGatewayMonitoring\`，Task Name：`Gateway-UploadLogs`。先导出 `Gateway-UploadLogs.backup.xml`（1528 bytes）；`Export-ScheduledTask` 必须带 `-TaskPath` 才能找到目标。
-- PowerShell `Set-ScheduledTask` 修改 Action 时提示 `The user name or password is incorrect`，因此通过 **Task Scheduler GUI → Task Properties → Actions → Edit** 修改现有 Action 的 `-configFilePath ".\configs\Config.live-poc.json"`，保留 `pwsh.exe`、原有 WorkingDirectory、Triggers、Principal；无需删除重建任务。
-- 已启用三个 Task：Heartbeat Running、NodeInfo Ready、UploadLogs Running。Uploader 自带 `ReportSendInterval=60` 无限循环，不应每分钟让 Task Scheduler 再启动新进程。
-- **后续 24–48 小时、继而 3–7 天：** 检查 Gateway 的 Refresh/写日志，History 按类型追加、Eventhouse 最新记录与 Raw/Parsed 行数、CPU/内存/磁盘；还需专项验证部分批次成功后失败、Temp 文件恢复、重复/遗漏与重试。
+## 第 9 步 · 设置 Windows Task Scheduler
 
-### PROD 首次导入策略（计划中，未实施）
+停止手工进程。打开 Task Scheduler → Task Scheduler Library，创建 `FabricGatewayMonitoring` 文件夹，选择 Create Task。每个任务使用获准的执行账号，选择 Run whether user is logged on or not。
 
-- PROD 已观察到大量历史 Performance Logs、多个近 100 MiB；**不应直接启动原始 uploader 全量回传历史**。
-- 先只读统计并复制候选文件到 **Report 目录之外的独立 Staging**；从约定 cutoff（计划从昨天 00:00）筛选记录。Gateway 原始文件名中的日期可能长期不变，按文件名日期过滤并不可靠；原始 uploader **没有按 CSV 事件时间过滤功能**，需要独立预处理或策略验证。
-- 规划首轮 Backfill 与随后在线持续采集的交接，避免重复/遗漏；勿将旧文件移动到 `Report\Archive` 并期待脚本跳过，原脚本递归扫描子目录。
-- 生产部署前还需验证中断重试、权限、告警、成本和多节点；只读 Tail/Checkpoint 为备用方案，不代表当前已经部署。
+**三个任务共用的 Action 设置**
 
-**当前仍非 Production Ready。** 本次 POC 只批准测试节点的原始 Move Uploader 持续观察。
+- Program/script：`C:\Program Files\PowerShell\7\pwsh.exe`
+- Start in：`D:\GatewayMonitoring`
+- Add arguments：按下表逐个填写。若第 3 步修改过目录，替换下表中的路径。
+
+| Task Name | Add arguments | Trigger |
+| --- | --- | --- |
+| Gateway-NodeInfo | `-NoProfile -NonInteractive -File "D:\GatewayMonitoring\Get-DataGatewayInfo.ps1" -configFilePath ".\configs\Config.live.json"` | At startup，另加每周一次 |
+| Gateway-Heartbeat | `-NoProfile -NonInteractive -File "D:\GatewayMonitoring\Run-GatewayHeartbeat.ps1" -configFilePath ".\configs\Config.live.json"` | At startup |
+| Gateway-UploadLogs | `-NoProfile -NonInteractive -File "D:\GatewayMonitoring\Run-UploadGatewayLogs.ps1" -configFilePath ".\configs\Config.live.json"` | At startup |
+
+在 Settings 选择 Do not start a new instance。Heartbeat 和 UploadLogs 取消 72 小时停止限制。仓库 XML 仍带示例路径和时限，不能原样导入。依次手动 Run 三个任务，再执行：
+
+```powershell
+Get-ScheduledTask -TaskPath '\FabricGatewayMonitoring\' | Select-Object TaskName,State
+```
+
+**检查结果**：NodeInfo 完成后为 Ready，Heartbeat 和 UploadLogs 持续 Running。再做第 5、6 步的 KQL 查询，确认后台账号确实发出了新数据。不要同时启动手工脚本。观察业务高峰、刷新耗时、CPU、内存、磁盘、Temp 和摄入延迟。
+
+**接入下一台 Node**：复用已确认的 Fabric 目标，从第 2 步核实新 Member ID。每台 VM 独立配置、加密、运行任务和归档。逐个加入并核对 Cluster 下的节点清单。
+
+## 如何停止和恢复
+
+1. 在 Task Scheduler 禁用本次新增任务的触发，再结束正在运行的实例，先处理 UploadLogs。正常退出尽量等当前批结束。业务异常或目标错误时立即停采。不要停止 PBIEgwService。
+2. 保留 Temp、History、state 和任务记录，核对部分批次是否已送达。不要清空 Temp、覆盖新建日志或盲目重跑。
+3. 恢复原有配置和任务，检查 Gateway 日志增长、业务刷新和磁盘空间。停止任务不会撤销已送达的数据，按内部要求处理试点访问和数据保留。
+
+[返回项目首页](../README.md) · [按症状排障](TROUBLESHOOTING.md)
