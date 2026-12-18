@@ -2,6 +2,12 @@
 
 > 时间统一采用 **Asia/Singapore（UTC+8）**；较早的数据时间若标注 UTC 则保留原始时区。这里记录历史事件；**最新状态只看 [STATUS](../STATUS.md)**。
 
+## 2026-12-18 — 仓库复核与小型集群试点文档
+
+- 对照基线 `cf4029e` 的 Gateway 文件树、PowerShell 与模块、三个 Task XML、Notebook、两条 Eventstream、KQL 及原版 Report/Model。原有 71 份 Markdown 的 469 处相对链接均能定位到仓库中的文件或目录。主要缺口是历史与当前状态混用、模板和实测配置不同、缺少逐节点准入和退出步骤。
+- 增补[小型集群指南](../docs/SMALL_CLUSTER_PILOT.md)、[只读核验和验收表](../docs/PILOT_CHECKS.md)、[106 组字段清单](../docs/FIELD_COVERAGE.md)。同步入口、状态、上游差异、证据和 KQL 导航。单节点 POC 验证记录保留，V2 继续独立跟踪。
+- 仅文档变更。未连接生产环境或执行脚本、Notebook、KQL。现场结果仍以 11 月归档为界，未将多节点、吞吐、保留、告警、回退或无丢失标为通过。
+
 ## 2026-12-18 — Basic Logs 参考资料
 
 - 增补[上游链接与源码对比](../docs/BASIC_LOGS_COMPARISON.md)，覆盖三类服务日志及两套采集架构。未变更部署或项目范围。

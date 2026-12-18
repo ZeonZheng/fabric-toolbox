@@ -1,7 +1,7 @@
 # Gateway Monitoring｜架构、日志生命周期与后续技术决策
 
 > **决策更新（2026-11-17）：** 已在 POC 单节点验证真实 Performance Logs Move 后自动重建并继续写入，原始 Uploader Task 已启动连续观察。**仍未经生产可靠性验收。**  
-> **下一步：** 验证多轮完整性、断网/部分上传后的恢复与资源开销；若原始 Uploader 不达标，再评估只读 Tail/Checkpoint 或企业日志平台。
+> **2026-12-18 文档复核：** [小型集群操作](SMALL_CLUSTER_PILOT.md) · [节点核验](PILOT_CHECKS.md) · [最新状态](../STATUS.md)。下文现场数据为历史快照。
 
 [返回总览](../README.md) · [部署指南](DEPLOYMENT_RUNBOOK.md) · [现状与 Backlog](POC_STATUS.md)
 
@@ -110,11 +110,11 @@ C:\Users\powrbi\AppData\Local\Microsoft\On-premises data gateway\Report\
 
 1. 扫描匹配 `*Report_*.log`，排除 `*_f.log`，**不以 LastRun/LastWriteTime 增量过滤 Performance Report**。
 2. 对每个源文件先 `Move-Item` 至 `Report/Temp/*_x.log`，从 Temp 读取 CSV 并按消息大小分批 POST 至 Eventstream；响应为 HTTP 201 后继续处理。
-3. **上传在 Merge 之前**；`Merge-ReportFiles` 再将 Temp 中的 CSV 行追加至本地 `Report/History/*_f.log`，成功后删除 Temp；History 不是再次上传的源。
+3. **上传在 Merge 之前**；`Merge-ReportFiles` 再将 Temp 中的 CSV 行追加至本地 `Report/History/*_f.log`，成功后删除 Temp；标准归档文件因 `*_f.log` 后缀被排除，其他匹配文件仍可能被递归扫描。
 4. “同类型”取文件名第一个 `_` 前的前缀（例如 `QueryStartReport` 和 `SystemCounterAggregationReport` 独立）。在 History 中找**当天创建、低于 100 MiB** 的 `$report*_f.log` 文件追加；找不到就在**同一个 History 文件夹**新建一个归档文件，**没有按天建子目录**。大小条件在追加前评估，追加后可能超过阈值。
 5. **两套独立大小管理：** Gateway `GatewayCore.dll.config` 设置 `ReportFileCount=10`、`ReportFileSizeInBytes=104857600`（100 MiB），控制原始日志；Uploader 的 History `100mb` 是 `Utils.psm1` 写死的本地合并条件，二者彼此独立。Gateway 文件名旧时间戳可持续沿用，不能作为事件时间。
 6. **多节点：** 官方按每个 Gateway VM 独立部署 uploader/本地 Report/Temp/History，正常部署时 History 不跨节点合并。若人为改为共享 History，代码未额外检查节点 ID，不能假定安全。
-7. **仍需验证：** 分批上传在部分成功后失败，可能重复；递归扫描包含 Temp，重试中对同一路径 Move 的行为尚未测试；History 归档成功也不证明 Eventhouse Parsed 与源端记录 exactly-once。
+7. **仍需验证：** 分批上传在部分成功后失败，可能重复；递归扫描包含 Temp，[同路径 Move 隔离测试](../evidence/2026-11-23/GW002_T1_SAME_PATH_MOVE_RESULT.md)已通过，[部分失败重发](../evidence/2026-11-23/GW002_T2_OFFLINE_PARTIAL_BATCH_FAILURE_PASS.md)仅在 Mock 中复现；History 归档成功也不证明 Eventhouse Parsed 与源端记录 exactly-once。
 8. **PROD 首次 Backfill 顺序并不按时间排序：** uploader 用 `Get-ChildItem ... -Recurse` 取得完整扫描列表，没有 `Sort-Object`；同一 uploader 进程的 `foreach` 串行完成每个文件的 Move → Upload（同步分批 POST）→ Merge，然后才处理下一个。不同 Gateway Node 的独立 uploader 则可以并行上传。不能保证旧文件先于新文件处理。
 9. **History 的日期是采集/归档日期，不是源事件日期：** `Merge-ReportFiles` 仅选择**当天创建且小于 100 MiB** 的同 Report Type `*_f.log`；旧日期创建的 History 通常不会再被追加，但今天首次回传的历史数据与今天新产生的数据完全可能被追加到**同一个今天创建的** History 文件。且当日有多个合格文件时取未排序的 `$packFiles[0]`，无法保证归档内容按事件时间顺序排列。正式分析应使用 CSV 事件时间，PROD 初始回传应按真实事件时间在独立 Staging 中筛选。
 

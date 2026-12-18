@@ -1,6 +1,6 @@
 # POC Parser 修复工作区（2026-11-17）
 
-> **2026-11-20 更新：Streaming 和 Aggregation 均已在 POC 手工修复并通过新数据功能性回归；仅 Mashup 候选尚未部署。** 本目录为 POC 验证资产，不允许直接部署 PROD。
+> **最终结果：** Streaming、Aggregation 和 Mashup 最小范围修复均已在 POC 验收并同步 fork。Mashup 采用 [4 号最小候选](candidates/4-parse_MashupEvaluationReport_P1_minimal_POC.kql)，[新记录通过](../../evidence/2026-11-23/MASHUP_POSTCHECK_PASS_1105_REVIEW.md)。3 号候选仅用于审计。下方按日期保留当时结论。新集群先做[只读核验](../../docs/PILOT_CHECKS.md)，勿直接执行本目录 DDL。
 
 ## 范围与安全边界
 
@@ -16,12 +16,12 @@
 | [dryrun/](dryrun/) | **否（只读）** | `let Candidate = () {...}`，用非空计数初步验证 |
 | [schema/](schema/README.md) | **否（只读）** | **已通过 3/3，39/39 列匹配** |
 | [value-checks/](value-checks/README.md) | **否（只读）** | 数值/单位检查已通过；[DataSource 内容等价性查询](value-checks/DATASOURCE_README.md) 已通过（235/235） |
-| [candidates/](candidates/) | **是（变更 Function）** | Streaming **已部署通过，勿重复运行**；Aggregation **已部署且 Passed**；Mashup 需额外数值只读 Precheck，尚未部署 |
+| [candidates/](candidates/) | **是（变更 Function）** | Streaming **已部署通过，勿重复运行**；Aggregation **已部署且 Passed**；Mashup 4 号已通过，3 号不可执行 |
 | [rollback/](rollback/) | **是（回滚 Function）** | 以实际部署导出的旧 Body 恢复，必须确认现场版本后使用 |
 
 备份：[15 个实际 Function Body](../../evidence/2026-11-17/DeployedFunctions.full.export.csv) · [142 行 Schema](../../evidence/2026-11-17/DeployedTableSchema.sanitized.csv) · [字段审计](../../docs/SCHEMA_FIELD_MAPPING_AUDIT.md)。
 
-## 验证步骤与当前证据
+## 历史验证步骤与当时证据
 
 1. 已完成：3 个 `dryrun/` 查询成功，Aggregation 77 Rows、Streaming 113 Rows、Mashup 91 Rows，具体非空率见 [证据](../../evidence/2026-11-17/DRYRUN_RESULTS.md)。
 2. **已完成：** [3 个 Schema Check](schema/README.md) 全部通过，39/39 列匹配，已归档 CSV (8)/(9)/(10)。

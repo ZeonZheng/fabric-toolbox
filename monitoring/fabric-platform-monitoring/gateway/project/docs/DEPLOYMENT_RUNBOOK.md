@@ -1,8 +1,10 @@
 # Gateway Monitoring｜部署与续建 Runbook
 
+> **新集群请从[小型集群试点指南](SMALL_CLUSTER_PILOT.md)开始。** 下文是单节点历史步骤。Phase 6 的示例取最新文件，仅供回看当时操作。试点须核实文件稳定性、范围和目标，Phase 6B 的活动文件 Move 不可直接照搬。Phase 8 的配置文件名只适用原 POC。Jumpstart 安装后务必比对[目标 Parser](PILOT_CHECKS.md#check-a)。
+>
 > **适用范围：** Windows On-premises Data Gateway（单 Node POC）。本指南将**操作、预期结果、常见错误**放在同一阶段。  
 > **已验证：** Metadata / Heartbeat / 历史日志副本 / Report；2026-11-13 真实 POC 日志首次 Move → Eventstream → History，Gateway 重新创建文件继续写入。  
-> **进行中：** `Gateway-UploadLogs` 已切换 `Config.live-poc.json` 并 Running；多日连续性、失败恢复和 PROD 安全性未完成验收。
+> **当时记录：** `Gateway-UploadLogs` 已切换 `Config.live-poc.json` 并 Running；多日连续性、失败恢复和 PROD 安全性未完成验收。
 
 [返回导航](../README.md) · [故障速查](TROUBLESHOOTING.md) · [POC 验证数据](POC_STATUS.md)
 
@@ -52,7 +54,7 @@ jumpstart.install("fpm-gateway-monitoring")
 
 ### Step 1. 运行适配后的 Setup Notebook
 
-使用 [poc-notebooks/Gateway Monitoring Setup.ipynb](../notebooks/Gateway%20Monitoring%20Setup.ipynb)。
+使用 [project/notebooks/Gateway Monitoring Setup.ipynb](../notebooks/Gateway%20Monitoring%20Setup.ipynb)。
 
 - 在参数区填入当前 **Tenant ID / App (Client) ID**，不要沿用 POC 环境值。
 - 使用 Fabric REST API 读取两个 Eventstream 的 CustomEndpoint 配置，生成 `builtin/config.json`。
@@ -288,7 +290,7 @@ QueryExecutionReport
 3. 手动执行 `./Run-UploadGatewayLogs.ps1 -configFilePath "./configs/Config.live-poc.json"`。首轮查到 **8 个**文件，依次执行 **Move to Temp → CSV 分批上传 HTTP 201 → Merge 到 History → 删除 Temp**；日志最终在 `Report/History` 中按类型归档。手动停止持续循环以便查看文件。
 4. Gateway 此后重新创建 8 个同名原始 Performance Logs 并继续写入；旧名称里的 `20261019T110120` 不等于新文件的物理创建日期。**HTTP 201 与重新创建文件已验证，不代表真实批次在 Eventhouse 没有重复/遗漏**。
 
-**归档区分：** Gateway 自身轮转配置 `ReportFileCount=10`、`ReportFileSizeInBytes=104857600`（100 MiB）；Uploader 的 `Merge-ReportFiles` 另在同一 `History` 目录下按 Report Type（文件名第一个下划线前的部分）、当天创建、`<100mb` 追加；不满足条件时在 History 根目录创建新 `*_f.log`，不是创建按天子目录。Uploader 不再次上传 History 文件。
+**归档区分：** Gateway 自身轮转配置 `ReportFileCount=10`、`ReportFileSizeInBytes=104857600`（100 MiB）；Uploader 的 `Merge-ReportFiles` 另在同一 `History` 目录下按 Report Type（文件名第一个下划线前的部分）、当天创建、`<100mb` 追加；不满足条件时在 History 根目录创建新 `*_f.log`，不是创建按天子目录。Uploader 按文件名排除 `*_f.log`，并不排除整个 History 目录。
 
 ## Phase 7 — 让 Power BI Report 正常读数据
 

@@ -1,5 +1,7 @@
 # Gateway Raw → Eventhouse Parsed｜字段映射审计
 
+> **修复前的历史快照。** 11 月 23 日后结论见[逐字段清单](FIELD_COVERAGE.md)和[当前状态](../STATUS.md)。勿用这里的旧 Parser 作为部署基线。
+
 > **审计日期：** 2026-11-17；**环境：** POC 单节点；**改动状态：** 仅检查及只读 Dry-run，**未修改 Eventhouse Function**。
 
 已取得全部 15 个实际部署 Function Body 和 142 行数据库 Schema；逐一对照工作分支的上游 `DatabaseSchema.kql`，15/15 Function Body 在忽略空白差异后**一致**。本次发现的映射问题因此属于当前仓库定义本身，而非部署版本漂移。
