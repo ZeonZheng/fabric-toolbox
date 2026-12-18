@@ -4,6 +4,7 @@
 
 | 需要查找 | 文件 | 用途 |
 | --- | --- | --- |
+| Basic Logs | [pbigtwmonitor 与 FPM](BASIC_LOGS_COMPARISON.md) | 上游链接、架构与日志解析差异 |
 | 架构与 Collector | [ARCHITECTURE_OPERATIONS.md](ARCHITECTURE_OPERATIONS.md) | Move/Temp/History、Uploader 局限、多节点及 PROD 决策 |
 | 部署与接续操作 | [DEPLOYMENT_RUNBOOK.md](DEPLOYMENT_RUNBOOK.md) | 环境、安装及运行命令 |
 | 发生错误 | [TROUBLESHOOTING.md](TROUBLESHOOTING.md) | 实际遇到的症状、判断及已验证修复 |
